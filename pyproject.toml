@@ -1,0 +1,27 @@
+[project]
+name = "claude-harness-gateway"
+version = "0.1.0"
+description = "Per-user Messages gateway for Claude Code auto mode"
+requires-python = ">=3.12"
+dependencies = [
+    "httpx>=0.28,<1",
+    "starlette>=1,<2",
+    "uvicorn>=0.35,<1",
+]
+
+[project.scripts]
+claude-harness-gateway = "claude_harness_gateway.cli:main"
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.15"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff.lint]
+extend-select = ["I", "B", "ASYNC"]

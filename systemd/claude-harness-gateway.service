@@ -1,0 +1,19 @@
+[Unit]
+Description=Private Claude Code Messages relay
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=%h/.local/bin/claude-harness-gateway serve
+Restart=always
+RestartSec=5s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0
+Environment=PYTHONUNBUFFERED=1
+UnsetEnvironment=ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY OPENROUTER_API_KEY PYTHONPATH PYTHONHOME
+
+[Install]
+WantedBy=default.target
