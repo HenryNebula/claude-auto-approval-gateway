@@ -19,6 +19,7 @@ The service starts with the systemd user manager and restarts five seconds after
 | --- | --- |
 | Claude Code cannot connect | Check that the service is running and the installed Python environment still exists. If the service is stopped, [reconnect](#reconnect). |
 | The gateway rejects a model | Check the exact model ID in `provider.json`, including capitalization. Restart the service after updating the list. |
+| A local tool gets 404 for a read-only endpoint through the gateway | Check that the exact absolute path is listed in `forward.json`, then restart the service. |
 | Gateway reviews are enabled but the server check setting is `0` | Run `claude-harness-gateway connect` and reopen Claude Code. Check for shell or project settings that override `CLAUDE_CODE_AUTO_MODE_SERVER`. |
 | Startup fails after a policy change | Disable reviews, prepare the updated policy and enable it again using the [review setup steps](README.md#enable-gateway-reviews). |
 | SQLite capture is degraded | Check free space, file ownership and the database mount. Requests can continue while recording is paused. |
@@ -125,6 +126,7 @@ SQLite keeps write-ahead log and shared-memory files beside the owner-only datab
 
 - Keep the listener on loopback. Never share the local token or expose the port through a tunnel. Client headers alone cannot establish the identity of a local process.
 - The gateway accepts Claude Code Messages POSTs to `/v1/messages` with an optional `?beta=true`. It rejects redirects, other query strings and unsupported endpoints, including model discovery and token counting.
+- Read-only exception: each path listed in the optional `~/.config/claude-harness-gateway/forward.json` (for example `{"read": ["/api/monitor/usage/quota/limit"]}`) answers authenticated `GET` requests by requesting the same path from the provider host with the upstream credential and passing the reply through unchanged, so local tools can use the local token. The path is absolute on the provider host, so include any API prefix. No body, no query strings, no other paths, the same two-connection limit as Messages, and the credential only ever reaches the provider host.
 - Two provider connections are available across all sessions. A main request can wait 30 seconds for a slot. A direct review has 90 seconds including queue time. It uses the same provider credential and makes no automatic retries.
 - The gateway preserves existing provider verdicts. It adds its own results to `message_delta.delta.safeguard_results` for streams or to the top-level `safeguard_results` for JSON. A missing or ambiguous model verdict cannot grant permission.
 - Pattern matching can catch quoted examples and miss some shell expressions. The [local rules](src/claude_harness_gateway/policy.py) cover selected shell commands and protected file edits.
@@ -140,3 +142,5 @@ uv run --no-sync ruff format --check .
 ```
 
 Tests use synthetic requests and an in-memory provider. They cover the veto hook, policy management, request filtering, direct review, streaming and capture. They do not launch Claude Code or test how your client version uses verdicts.
+
+Capture tests write real SQLite databases under pytest's temporary root, and capture refuses to record on volumes with less than 5 GiB free. If your default temp directory sits on a nearly full disk, those tests fail with `no such table` errors — relocate the root by setting `PYTEST_DEBUG_TEMPROOT` to a roomier volume. That variable is machine-local, so it belongs in `.envrc` or your private settings, not in this repository.

@@ -45,6 +45,7 @@ A fresh install normally shows these lines.
 ```text
 Listener ready at http://127.0.0.1:8317 | Claude routing: gateway | veto hook: True
 SQLite capture: disabled
+Read-only forwarding: none
 Gateway reviews: disabled | Claude server check setting: 0
 ```
 
@@ -52,6 +53,7 @@ Gateway reviews: disabled | Claude server check setting: 0
 - **`veto hook: True`** means the local blocking hook is in Claude Code’s settings.
 - **`Gateway reviews: disabled`** means the proxy makes no review calls of its own. With the server check setting at `0`, Claude Code can still send its own review requests.
 - **`SQLite capture`** controls recording independently of review mode.
+- **`Read-only forwarding`** lists extra read-only provider endpoints the gateway relays for local tools. `none` means only Messages pass through.
 
 With gateway reviews enabled, expect `Claude server check setting: 1` and `Review transport: direct`. The setting asks Claude Code to use the result attached by the gateway. Some clients may still send a separate native review.
 
@@ -84,7 +86,19 @@ Save the following as `~/.config/claude-harness-gateway/provider.json`. Replace 
 
 Use the same base URL as Claude Code, without `/v1/messages`. Include every model used by chat, reviews and subagents. Keep tokens out of this file.
 
-### 3. Start the service
+### 3. Relay extra read-only endpoints (optional)
+
+Local tools may need a provider endpoint outside the Messages API — for example the z.ai coding-plan usage dashboard that agentquota reads for plan quota. Save the absolute paths to relay as `~/.config/claude-harness-gateway/forward.json`, and keep the file private.
+
+```json
+{
+  "read": ["/api/monitor/usage/quota/limit"]
+}
+```
+
+The gateway answers authenticated `GET` requests on these paths by requesting the same path from your provider's host and passing the reply through unchanged. The path is absolute on that host, so include any API prefix in the path itself. Query strings and request bodies are never forwarded, and the upstream credential only ever reaches the provider host. Remove the file to stop forwarding, then restart the service.
+
+### 4. Start the service
 
 Run these commands from the repository root with `~/.local/bin` on your `PATH`.
 

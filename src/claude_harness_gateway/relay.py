@@ -1,4 +1,5 @@
-"""Relay genuine Claude Code Messages, optionally checking proposed actions."""
+"""Relay genuine Claude Code Messages, optionally checking proposed actions,
+plus operator-configured read-only provider endpoints."""
 
 from __future__ import annotations
 
@@ -91,6 +92,23 @@ def unique_fields(pairs: list[tuple]) -> dict:
     return result
 
 
+def checked_read_path(value) -> str:
+    """Validate one operator-configured read-only path.
+
+    Absolute and segment-strict, never overlapping the gateway's own routes.
+    Like MESSAGES, a forwarded path is a fixed literal once configured: the
+    upstream path is never derived from Host, absolute URLs, or user input.
+    """
+    if (
+        not isinstance(value, str)
+        or not re.fullmatch(r"/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*", value)
+        or any(part in (".", "..") for part in value.split("/"))
+        or value in (MESSAGES, "/healthz")
+    ):
+        raise ValueError("Expected a distinct absolute read path")
+    return value
+
+
 def gateway(
     upstream_token: str,
     local_token: str,
@@ -100,9 +118,19 @@ def gateway(
     concurrency: int = 2,
     capture: Capture | None = None,
     review_policy=None,
+    read_paths: frozenset[str] = frozenset(),
 ) -> Starlette:
     if not local_token or not upstream_token or local_token == upstream_token:
         raise ValueError("Expected two distinct credentials")
+    reads = frozenset(checked_read_path(path) for path in read_paths)
+    # Host root of the Messages base URL: forwarded read paths join the
+    # provider host, not its API path prefix.
+    base = httpx.URL(provider.base_url)
+    origin = (
+        f"{base.scheme}://{base.host}:{base.port}"
+        if base.port
+        else f"{base.scheme}://{base.host}"
+    )
 
     @asynccontextmanager
     async def lifespan(app):
@@ -151,6 +179,51 @@ def gateway(
             info["reviews"] = "enabled"
             info["review_transport"] = "direct"
         return JSONResponse(info)
+
+    async def read(request: Request) -> Response:
+        # Operator-configured read-only pass-through: one fixed GET per path,
+        # one provider connection, the upstream reply unchanged. No body, no
+        # query strings, and the credential reaches only the provider host.
+        if not authorized(request):
+            return problem(401, "Invalid gateway credential")
+        if request.scope["query_string"]:
+            return problem(404, "Unsupported read path")
+        client = request.app.state.client
+        slots = request.app.state.slots
+        try:
+            await asyncio.wait_for(slots.acquire(), timeout=30)
+        except TimeoutError:
+            return problem(429, "Gateway concurrency limit reached")
+        lease = Slot(slots)
+        path = request.scope["path"]
+        try:
+            req = httpx.Request(
+                "GET",
+                origin + path,
+                headers={
+                    "authorization": "Bearer " + upstream_token,
+                    "accept": "application/json",
+                },
+            )
+            upstream = await client.send(req)
+            status = upstream.status_code
+            print(f"read {path} status={status}", flush=True)
+            if 300 <= status < 400:
+                return problem(502, "Upstream redirect refused")
+            return Response(
+                upstream.content,
+                status_code=status,
+                headers={
+                    "content-type": upstream.headers.get(
+                        "content-type", "application/json"
+                    )
+                },
+            )
+        except httpx.HTTPError:
+            print("read transport_error", flush=True)
+            return problem(502, "Provider connection failed")
+        finally:
+            lease.release()
 
     async def forward(request: Request) -> Response | ReleasedStream:
         headers = request.headers
@@ -297,10 +370,12 @@ def gateway(
                 if exchange:
                     await exchange.finish(outcome, upstream)
 
-    app = Starlette(
-        routes=[Route("/healthz", health), Route(MESSAGES, forward, methods=["POST"])],
-        lifespan=lifespan,
-    )
+    routes = [
+        Route("/healthz", health),
+        Route(MESSAGES, forward, methods=["POST"]),
+    ]
+    routes.extend(Route(path, read, methods=["GET"]) for path in sorted(reads))
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.router.redirect_slashes = False
     return app
 

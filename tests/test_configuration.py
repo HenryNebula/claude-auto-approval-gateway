@@ -182,3 +182,45 @@ def test_custom_endpoint_and_model_ids(home):
     config.route(connect=True)
     config.route(connect=False)
     assert config.read_object(home)["env"][config.URL] == url + "/"
+
+
+QUOTA = "/api/monitor/usage/quota/limit"
+
+
+def test_forwarding_absent_means_none(home):
+    assert config.forwarded() == frozenset()
+
+
+def test_forwarding_reads_configured_paths(home):
+    config.write_private(config.config_dir() / "forward.json", {"read": [QUOTA]})
+    assert config.forwarded() == frozenset({QUOTA})
+
+
+def test_forwarding_insecure_file_refused(home):
+    path = config.config_dir() / "forward.json"
+    config.write_private(path, {"read": [QUOTA]})
+    path.chmod(0o644)
+    with pytest.raises(ValueError):
+        config.forwarded()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"read": []},
+        {"read": [QUOTA], "extra": 1},
+        {"reads": [QUOTA]},
+        {"read": QUOTA},
+        {"read": [QUOTA, QUOTA]},
+        {"read": ["/v1/messages"]},
+        {"read": ["/healthz"]},
+        {"read": ["relative/path"]},
+        {"read": ["/api/../secret"]},
+        {"read": ["/api/with query"]},
+        {"read": [42]},
+    ],
+)
+def test_forwarding_schema_refused(home, data):
+    config.write_private(config.config_dir() / "forward.json", data)
+    with pytest.raises(ValueError):
+        config.forwarded()

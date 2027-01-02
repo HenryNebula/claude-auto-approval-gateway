@@ -9,7 +9,7 @@ import shlex
 import tempfile
 from pathlib import Path
 
-from .relay import LOCAL, Provider, unique_fields
+from .relay import LOCAL, Provider, checked_read_path, unique_fields
 
 URL = "ANTHROPIC_BASE_URL"
 TOKEN = "ANTHROPIC_AUTH_TOKEN"
@@ -75,6 +75,23 @@ def provider() -> Provider:
     if not isinstance(data["models"], list) or not isinstance(data["base_url"], str):
         raise TypeError("Expected a provider URL and a list of models")
     return Provider(data["base_url"].removesuffix("/"), frozenset(data["models"]))
+
+
+def forwarded() -> frozenset[str]:
+    """Operator-selected read-only paths relayed to the provider host."""
+    path = config_dir() / "forward.json"
+    if not path.exists():
+        return frozenset()
+    if path.stat().st_mode & 0o077:
+        raise ValueError("Forwarding configuration must be private")
+    data = read_object(path)
+    reads = data.get("read")
+    if set(data) != {"read"} or not isinstance(reads, list) or not reads:
+        raise ValueError("Expected a nonempty list of read paths")
+    checked = [checked_read_path(item) for item in reads]
+    if len(set(checked)) != len(checked):
+        raise ValueError("Duplicate read path")
+    return frozenset(checked)
 
 
 def credentials(expected: Provider | None = None) -> dict:

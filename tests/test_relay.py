@@ -23,6 +23,7 @@ HEADERS = {
 }
 BODY = b'{ "model":"test-model", "messages": [ {"role":"user","content":"sensitive prompt"} ] }\n'
 URL = "/v1/messages?beta=true"
+QUOTA = "/api/monitor/usage/quota/limit"
 
 
 @pytest.fixture
@@ -31,9 +32,13 @@ def anyio_backend():
 
 
 @asynccontextmanager
-async def proxy(handler):
+async def proxy(handler, reads=()):
     app = relay.gateway(
-        "secret", "local", provider=PROVIDER, transport=httpx.MockTransport(handler)
+        "secret",
+        "local",
+        provider=PROVIDER,
+        transport=httpx.MockTransport(handler),
+        read_paths=frozenset(reads),
     )
     async with (
         app.router.lifespan_context(app),
@@ -63,6 +68,7 @@ async def test_health_is_local():
         ("/v1/messages?unexpected=true", {}, BODY, 404),
         ("/v1/messages/", {}, BODY, 404),
         ("/anything", {}, BODY, 404),
+        (QUOTA, {}, BODY, 404),
         (URL, {"authorization": "Bearer invalid"}, BODY, 401),
         (URL, {"user-agent": "some-other-client"}, BODY, 403),
         (URL, {"x-claude-code-session-id": ""}, BODY, 403),
@@ -199,3 +205,96 @@ async def test_concurrent_sessions_are_independent():
         )
     assert [r.text for r in responses] == ids
     assert peak == 2
+
+
+async def test_unconfigured_read_path_is_not_routed():
+    async with proxy(reject) as client:
+        assert (await client.get(QUOTA, headers=HEADERS)).status_code == 404
+
+
+async def test_read_method_is_get_only():
+    async with proxy(reject, reads=[QUOTA]) as client:
+        post = await client.post(QUOTA, headers=HEADERS, content=BODY)
+        delete = await client.delete(QUOTA, headers=HEADERS)
+    assert post.status_code == 405 and delete.status_code == 405
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/v1/messages",
+        "/healthz",
+        "relative",
+        "/api/../secret",
+        "/api/with query",
+        "/a?b",
+    ],
+)
+def test_gateway_rejects_unusable_read_paths(path):
+    with pytest.raises(ValueError):
+        relay.gateway(
+            "secret", "local", provider=PROVIDER, read_paths=frozenset({path})
+        )
+
+
+async def test_read_passthrough(capsys):
+    def send(req):
+        assert req.method == "GET"
+        assert str(req.url) == "https://provider.example" + QUOTA
+        assert req.headers["authorization"] == "Bearer secret"
+        assert req.headers["accept"] == "application/json"
+        assert req.headers["host"] == "provider.example"
+        return httpx.Response(200, json={"data": {"planName": "GLM Coding Pro"}})
+
+    async with proxy(send, reads=[QUOTA]) as client:
+        assert (await client.get(QUOTA)).status_code == 401
+        assert (await client.get(QUOTA + "?x=1", headers=HEADERS)).status_code == 404
+        result = await client.get(QUOTA, headers=HEADERS)
+    assert result.status_code == 200
+    assert result.json() == {"data": {"planName": "GLM Coding Pro"}}
+    assert result.headers["content-type"] == "application/json"
+    output = capsys.readouterr().out
+    assert f"read {QUOTA} status=200" in output
+    assert "secret" not in output
+
+
+async def test_multiple_read_paths_keep_their_own_paths():
+    def send(req):
+        return httpx.Response(200, json={"echo": str(req.url.path)})
+
+    other = "/api/monitor/usage/quota/usage"
+    async with proxy(send, reads=[QUOTA, other]) as client:
+        for path in (QUOTA, other):
+            result = await client.get(path, headers=HEADERS)
+            assert result.status_code == 200
+            assert result.json() == {"echo": path}
+
+
+@pytest.mark.parametrize(
+    ("reply", "expected"),
+    [
+        (
+            lambda req: httpx.Response(
+                302, headers={"Location": "https://example.invalid/"}
+            ),
+            502,
+        ),
+        (lambda req: httpx.Response(404, json={"error": "no dashboard"}), 404),
+    ],
+)
+async def test_read_upstream_reply(reply, expected):
+    def send(req):
+        return reply(req)
+
+    async with proxy(send, reads=[QUOTA]) as client:
+        result = await client.get(QUOTA, headers=HEADERS)
+    assert result.status_code == expected
+
+
+async def test_read_transport_error():
+    def send(req):
+        raise httpx.ReadTimeout("private upstream error")
+
+    async with proxy(send, reads=[QUOTA]) as client:
+        result = await client.get(QUOTA, headers=HEADERS)
+    assert result.status_code == 502 and "private" not in result.text

@@ -52,6 +52,7 @@ def main() -> int:
             return 0
         provider = config.provider()
         state = config.credentials(provider)
+        reads = config.forwarded()
         if action == "serve":
             import uvicorn
 
@@ -65,6 +66,7 @@ def main() -> int:
                 provider=provider,
                 capture=store,
                 review_policy=configured(provider),
+                read_paths=reads,
             )
             uvicorn.run(
                 app,
@@ -104,6 +106,7 @@ def main() -> int:
             f"Listener ready at {LOCAL} | Claude routing: {route} | veto hook: {hook}"
         )
         print("SQLite capture:", info.get("capture", "disabled"))
+        print("Read-only forwarding:", ", ".join(sorted(reads)) if reads else "none")
         mode = settings["env"].get(config.MODE, "unset")
         active = info.get("reviews") == "enabled"
         print(
@@ -134,12 +137,12 @@ def main() -> int:
             return 1
         if action == "serve":
             print(
-                "Check provider.json, review enrollment, capture setup and credentials.",
+                "Check provider.json, forward.json, review enrollment, capture setup and credentials.",
                 file=sys.stderr,
             )
             return 1
         print(
-            "Check provider.json, private credentials and Claude user settings for missing or conflicting values.",
+            "Check provider.json, forward.json, private credentials and Claude user settings for missing or conflicting values.",
             file=sys.stderr,
         )
     return 1
